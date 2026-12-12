@@ -78,86 +78,6 @@ export function parsePetRect(value: unknown): InteractiveRect | undefined {
   return parseInteractiveRects([value])[0];
 }
 
-export function unionOfRects(rects: InteractiveRect[]): InteractiveRect | undefined {
-  if (rects.length === 0) {
-    return undefined;
-  }
-  const x1 = Math.min(...rects.map((rect) => rect.x));
-  const y1 = Math.min(...rects.map((rect) => rect.y));
-  const x2 = Math.max(...rects.map((rect) => rect.x + rect.width));
-  const y2 = Math.max(...rects.map((rect) => rect.y + rect.height));
-  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
-}
-
-/** 窗口标准高度(面板全展开时的自然尺寸)。 */
-export const naturalPetWindowHeight = 720;
-
-/** 窗口底部到宠物底边的保留间距之外,再留的安全余量。 */
-export const petWindowMargin = 8;
-
-/**
- * macOS 会把窗口顶部钉在所在显示器的工作区顶部(setPosition 无法越过)。
- * 宠物锚定在窗口底部,若照常上移,宠物只能到半屏。改为:顶部钉住时收缩窗口高度,
- * 底部锚定的内容继续跟随光标;拖回来时高度按需恢复。
- *
- * 必须以拖拽起点的底边为基准。窗口可能是上一次拖拽留下的矮窗口,
- * 若按固定自然高度推算,第二次向下拖动会瞬间跳高。
- */
-export function computeMacDragFrame(
-  start: { y: number; height: number },
-  deltaY: number,
-  pinY: number,
-  minHeight: number,
-  naturalHeight = naturalPetWindowHeight
-): { y: number; height: number } {
-  return computeMacRebaseFrame(start.y + start.height + deltaY, pinY, minHeight, naturalHeight);
-}
-
-/** 以底边为基准恢复自然高度:顶部不超过 pinY,高度不足时保持最小高度。 */
-export function computeMacRebaseFrame(
-  bottom: number,
-  pinY: number,
-  minHeight: number,
-  naturalHeight = naturalPetWindowHeight
-): { y: number; height: number } {
-  const height = Math.max(Math.min(naturalHeight, bottom - pinY), minHeight);
-  return { y: Math.max(bottom - height, pinY), height };
-}
-
-/**
- * 内容矩形(屏幕坐标)超出当前窗口时扩容(如短窗口状态下打开 TODO 面板):
- * 底部锚定向上生长,宠物保持不动;顶部被钉时不再上移,面板在钉住线以上被裁剪。
- * 已能容纳时返回原尺寸(调用方据此跳过 setBounds)。
- */
-export function computeMacExpandFrame(
-  current: { y: number; height: number },
-  union: InteractiveRect,
-  pinY: number,
-  minHeight: number,
-  margin = petWindowMargin,
-  naturalHeight = naturalPetWindowHeight
-): { y: number; height: number } {
-  const currentBottom = current.y + current.height;
-  const bottom = Math.max(currentBottom, union.y + union.height + margin);
-  const top = Math.min(current.y, union.y - margin);
-  if (top >= current.y - 0.5 && bottom <= currentBottom + 0.5) {
-    return { y: current.y, height: current.height };
-  }
-  const clampedTop = Math.max(top, pinY);
-  const height = Math.max(Math.min(naturalHeight, bottom - clampedTop), minHeight);
-  const y = Math.max(bottom - height, clampedTop);
-  return { y, height };
-}
-
-/** 由当前窗口内容高度与宠物矩形推算最小窗口高度(宠物必须完整可见)。 */
-export function petWindowMinHeight(contentHeight: number, petRect: InteractiveRect | undefined): number {
-  if (!petRect || petRect.height <= 0) {
-    return 200;
-  }
-  const bottomGap = Math.max(0, contentHeight - petRect.y - petRect.height);
-  return Math.ceil(petRect.height + bottomGap + petWindowMargin);
-}
-
 export type PassthroughWindowAdapter = PetLayerWindow & {
   getContentBounds(): { x: number; y: number };
   getZoomFactor(): number;
@@ -174,7 +94,6 @@ export type PassthroughWindowAdapter = PetLayerWindow & {
 export class MousePassthroughController {
   private ignoring = false;
   private rects: InteractiveRect[] = [];
-  private petRectValue: InteractiveRect | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private pollingEnabled = false;
 
@@ -194,14 +113,9 @@ export class MousePassthroughController {
     this.updateCursorPolling();
   }
 
-  updateInteractiveRects(rects: InteractiveRect[], petRect?: InteractiveRect): void {
+  updateInteractiveRects(rects: InteractiveRect[]): void {
     this.rects = rects;
-    this.petRectValue = petRect;
     this.updateCursorPolling();
-  }
-
-  get petRect(): InteractiveRect | undefined {
-    return this.petRectValue;
   }
 
   startCursorPolling(): void {

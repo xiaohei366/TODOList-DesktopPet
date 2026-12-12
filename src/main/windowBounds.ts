@@ -11,6 +11,21 @@ export type Position = {
 };
 
 export const minVisibleWindowPixels = 80;
+export const petWorkAreaMargin = 12;
+
+/** The frameless window can extend off screen. Keep its actual pet hit target inside. */
+export function constrainPetPosition(position: Position, pet: Rect, workArea: Rect): Position {
+  function constrainAxis(value: number, offset: number, size: number, start: number, span: number): number {
+    const min = Math.ceil(start + petWorkAreaMargin - offset);
+    const max = Math.floor(start + span - petWorkAreaMargin - size - offset);
+    // A very small work area may not have room for both margins.
+    return min <= max ? clamp(Math.round(value), min, max) : Math.round(start + (span - size) / 2 - offset);
+  }
+  return {
+    x: constrainAxis(position.x, pet.x, pet.width, workArea.x, workArea.width),
+    y: constrainAxis(position.y, pet.y, pet.height, workArea.y, workArea.height)
+  };
+}
 
 export function constrainWindowPosition(position: Position, windowSize: Rect, workArea: Rect): Position {
   return {

@@ -31,7 +31,7 @@ import {
   type TodoPlacement
 } from './todoOrdering';
 import { countCompletedToday, countRemainingToday, formatLocalDateKey, getNextLocalDayRefreshDelay } from './todoStats';
-import { hasExceededPetWindowDragThreshold } from './windowDrag';
+import { trackPetWindowDrag } from './windowDrag';
 import { shouldIgnoreWindowMouseEvents, startInteractiveRectReporting } from './mousePassthrough';
 import { FocusMode } from './FocusMode';
 import { UsagePanel } from './UsagePanel';
@@ -110,12 +110,7 @@ export function App(): ReactElement {
   const [celebration, setCelebration] = useState<{ id: number; particles: CelebrationParticle[] } | null>(null);
   const celebrationTimer = useRef<number | undefined>(undefined);
   const longPressTimer = useRef<number | undefined>(undefined);
-  const windowDrag = useRef<{
-    startX: number;
-    startY: number;
-    dragging: boolean;
-    lastDirection: 'running-left' | 'running-right' | null;
-  } | null>(null);
+  const cancelWindowDrag = useRef<(() => void) | null>(null);
   const resizeStart = useRef<{ x: number; y: number; scale: number } | null>(null);
   const mouseInputCaptured = useRef(false);
   const mousePassthrough = useRef<boolean | null>(null);
@@ -161,13 +156,16 @@ export function App(): ReactElement {
       removeEventListener: (type, handler) => window.removeEventListener(type, handler, true)
     });
     const offVisibility = window.todoPet.window.onVisibilityChanged((visible) => {
+      if (!visible) cancelWindowDrag.current?.();
       setWindowVisible(visible);
       rectReporting.setVisible(visible);
     });
     const offPassthroughChanged = window.todoPet.window.onMousePassthroughChanged((ignore) => {
       mousePassthrough.current = ignore;
+      if (ignore) cancelWindowDrag.current?.();
     });
     return () => {
+      cancelWindowDrag.current?.();
       offVisibility();
       rectReporting.stop();
       offPassthroughChanged();
@@ -1005,90 +1003,15 @@ export function App(): ReactElement {
       return;
     }
     event.preventDefault();
+    cancelWindowDrag.current?.();
     setWindowMouseInputCaptured(true);
-    const target = event.currentTarget;
-    const pointerId = event.pointerId;
-    target.setPointerCapture(pointerId);
-    // 启动阈值用 client 坐标:macOS 副屏位于主屏上方时 event.screenY 不可靠,
-    // 纯纵向移动的 screenY 增量恒为 0,拖拽永远无法触发(此时窗口未动,client 增量即真实增量)。
-    windowDrag.current = {
-      startX: event.clientX,
-      startY: event.clientY,
-      dragging: false,
-      lastDirection: null
-    };
-    window.todoPet.window.startDrag(event.screenX, event.screenY);
-
-    let pendingDragMove: { screenX: number; screenY: number } | null = null;
-    let dragAnimationFrame: number | null = null;
-
-    const flushDragMove = (): void => {
-      dragAnimationFrame = null;
-      if (!pendingDragMove) {
-        return;
-      }
-      const next = pendingDragMove;
-      pendingDragMove = null;
-      window.todoPet.window.moveDrag(next.screenX, next.screenY);
-    };
-
-    const scheduleDragMove = (screenX: number, screenY: number): void => {
-      pendingDragMove = { screenX, screenY };
-      if (dragAnimationFrame === null) {
-        dragAnimationFrame = window.requestAnimationFrame(flushDragMove);
-      }
-    };
-
-    const onMove = (moveEvent: globalThis.PointerEvent): void => {
-      const drag = windowDrag.current;
-      if (!drag) {
-        return;
-      }
-
-      if (!drag.dragging) {
-        if (!hasExceededPetWindowDragThreshold(drag.startX, drag.startY, moveEvent.clientX, moveEvent.clientY)) {
-          return;
-        }
-        drag.dragging = true;
-      }
-
-      // movement 是设备级增量,不受 macOS 窗口坐标/负 Y 区域钳制影响
-      const deltaX = moveEvent.movementX;
-      const deltaY = moveEvent.movementY;
-      if (deltaX !== 0 || deltaY !== 0) {
-        const direction = deltaX < 0 ? 'running-left' : 'running-right';
-        if (drag.lastDirection !== direction) {
-          drag.lastDirection = direction;
-          setTransientState(direction);
-        }
-        scheduleDragMove(moveEvent.screenX, moveEvent.screenY);
-      }
-    };
-
-    const stopDragging = (upEvent: globalThis.PointerEvent): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', stopDragging);
-      const drag = windowDrag.current;
-      if (dragAnimationFrame !== null) {
-        window.cancelAnimationFrame(dragAnimationFrame);
-        dragAnimationFrame = null;
-      }
-      if (drag?.dragging) {
-        window.todoPet.window.moveDrag(upEvent.screenX, upEvent.screenY);
-      }
-      pendingDragMove = null;
-      if (target.hasPointerCapture(pointerId)) {
-        target.releasePointerCapture(pointerId);
-      }
-      windowDrag.current = null;
-      window.todoPet.window.endDrag();
+    cancelWindowDrag.current = trackPetWindowDrag(event, setTransientState, (up) => {
+      cancelWindowDrag.current = null;
       setTransientState(null);
       setWindowMouseInputCaptured(false);
-      updateWindowMousePassthroughFromPoint(upEvent.clientX, upEvent.clientY);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', stopDragging, { once: true });
+      if (up) updateWindowMousePassthroughFromPoint(up.clientX, up.clientY);
+      else setWindowMousePassthrough(true);
+    });
   }
 
   function startPetUiResize(event: PointerEvent<HTMLButtonElement>): void {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { constrainWindowPosition, getWindowDragPosition } from '../src/main/windowBounds';
-import { hasExceededPetWindowDragThreshold } from '../src/renderer/src/windowDrag';
+import { hasExceededPetWindowDragThreshold } from '../src/shared/windowDrag';
 
 describe('pet window drag helpers', () => {
   test('does not treat a normal click jitter as a drag', () => {

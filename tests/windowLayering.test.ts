@@ -1,19 +1,13 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
-  computeMacDragFrame,
-  computeMacExpandFrame,
-  computeMacRebaseFrame,
   getPetAlwaysOnTopLevel,
   isCursorOverInteractiveArea,
   keepPetWindowOnTop,
   macCursorPollIntervalMs,
   MousePassthroughController,
-  naturalPetWindowHeight,
   parseInteractiveRects,
   parsePetRect,
-  petWindowMinHeight,
   setPetWindowMousePassthrough,
-  unionOfRects,
   type PassthroughWindowAdapter,
   type PetLayerWindow
 } from '../src/main/windowLayering';
@@ -278,85 +272,8 @@ describe('MousePassthroughController', () => {
   });
 });
 
-describe('macOS top-pin drag frame', () => {
-  const pinY = -1410;
-  const minHeight = 150;
-
-  test('keeps the natural frame while below the pin', () => {
-    expect(computeMacDragFrame({ y: -800, height: 720 }, 0, pinY, minHeight)).toEqual({ y: -800, height: 720 });
-    expect(computeMacDragFrame({ y: pinY, height: 720 }, 0, pinY, minHeight)).toEqual({ y: pinY, height: 720 });
-  });
-
-  test('shrinks the window instead of moving past the pin', () => {
-    // 起点顶部 -800、向下拖 -850 → 底边 -930,越过 pin 240px → 高度 480
-    expect(computeMacDragFrame({ y: -800, height: 720 }, -850, pinY, minHeight)).toEqual({ y: pinY, height: 480 });
-    // 越界超过可收缩量时,停在最小高度
-    expect(computeMacDragFrame({ y: -800, height: 720 }, -2200, pinY, minHeight)).toEqual({ y: pinY, height: minHeight });
-  });
-
-  test('grows back while dragging down', () => {
-    // 起点顶部 -1410(已钉住)、高度 510,向下 120 → 底边仍精确跟随
-    expect(computeMacDragFrame({ y: pinY, height: 510 }, 120, pinY, minHeight)).toEqual({ y: pinY, height: 630 });
-    expect(computeMacDragFrame({ y: pinY, height: 510 }, 300, pinY, minHeight)).toEqual({ y: -1320, height: 720 });
-  });
-
-  test('does not jump when a shortened window starts a new drag', () => {
-    // 上一次拖拽留下的矮窗口:高 510、底部 -900。新拖拽向下 120 只能把底边推到 -780,
-    // 高度应随底边增长到 630,而不是瞬间恢复 720 并向下跳 330px。
-    const frame = computeMacDragFrame({ y: pinY, height: 510 }, 120, pinY, minHeight);
-    expect(frame.y + frame.height).toBe(-780);
-    expect(frame.height).toBe(630);
-  });
-
-  test('rebase restores the natural height bottom-anchored', () => {
-    // 底部 -1100,顶部最多到 pinY:高度 310
-    expect(computeMacRebaseFrame(-1100, pinY, minHeight)).toEqual({ y: pinY, height: 310 });
-    // 底部足够低时恢复完整高度
-    expect(computeMacRebaseFrame(-500, pinY, minHeight)).toEqual({ y: -1220, height: 720 });
-    // 底部离顶部不足最小高度时,窗口停在 pinY 且不再继续上移
-    expect(computeMacRebaseFrame(-1600, pinY, minHeight)).toEqual({ y: pinY, height: minHeight });
-  });
-
-  test('expand keeps the current frame when content already fits', () => {
-    const current = { y: -800, height: 720 };
-    const union = { x: 100, y: -500, width: 300, height: 300 };
-    expect(computeMacExpandFrame(current, union, pinY, minHeight)).toEqual(current);
-  });
-
-  test('expand grows upward bottom-anchored when the panel needs room', () => {
-    // 短窗口:高 200、底部 -1100;面板+宠物 union 从 -1900 到宠物底 -1138
-    const current = { y: -1300, height: 200 };
-    const union = { x: 100, y: -1900, width: 300, height: 762 };
-    const frame = computeMacExpandFrame(current, union, pinY, minHeight);
-    // 顶部最多到 pinY:底部锚定不动(宠物不移),面板在钉住线以上被裁剪
-    expect(frame.y).toBe(pinY);
-    expect(frame.height).toBe(-1100 - pinY);
-    expect(frame.y + frame.height).toBe(-1100);
-  });
-
-  test('expand extends the bottom too when the union hangs below', () => {
-    const current = { y: -1400, height: 150 };
-    const union = { x: 100, y: -2000, width: 300, height: 958 }; // 底伸到 -1042
-    const frame = computeMacExpandFrame(current, union, pinY, minHeight);
-    expect(frame.y).toBe(pinY);
-    expect(frame.y + frame.height).toBeGreaterThanOrEqual(-1042);
-    expect(frame.height).toBeLessThanOrEqual(naturalPetWindowHeight);
-  });
-
-  test('petWindowMinHeight derives from the pet rect and bottom gap', () => {
-    // 720 高窗口内宠物:顶 578、高 104(底距 38)
-    expect(petWindowMinHeight(720, { x: 292, y: 578, width: 96, height: 104 })).toBe(150);
-    expect(petWindowMinHeight(720, undefined)).toBe(200);
-  });
-
-  test('unionOfRects and parsePetRect helpers', () => {
-    expect(unionOfRects([
-      { x: 10, y: 20, width: 30, height: 40 },
-      { x: 50, y: 5, width: 10, height: 10 }
-    ])).toEqual({ x: 10, y: 5, width: 50, height: 55 });
-    expect(unionOfRects([])).toBeUndefined();
-    expect(parsePetRect({ x: 1, y: 2, width: 3, height: 4 })).toEqual({ x: 1, y: 2, width: 3, height: 4 });
-    expect(parsePetRect(null)).toBeUndefined();
-    expect(parsePetRect({ x: 'a', y: 2, width: 3, height: 4 })).toBeUndefined();
-  });
+test('parsePetRect validates the separate pet anchor', () => {
+  expect(parsePetRect({ x: 1, y: 2, width: 3, height: 4 })).toEqual({ x: 1, y: 2, width: 3, height: 4 });
+  expect(parsePetRect(null)).toBeUndefined();
+  expect(parsePetRect({ x: 'a', y: 2, width: 3, height: 4 })).toBeUndefined();
 });

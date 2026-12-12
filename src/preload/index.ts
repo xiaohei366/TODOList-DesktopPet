@@ -85,10 +85,11 @@ contextBridge.exposeInMainWorld('todoPet', {
     onSubTaskAction: (listener: Listener<SubTaskMenuAction>): (() => void) => onPayload('ui:subTaskAction', listener)
   },
   window: {
+    dragInMain: process.platform === 'darwin',
     moveBy: (deltaX: number, deltaY: number): Promise<void> => ipcRenderer.invoke('window:moveBy', deltaX, deltaY),
     startDrag: (screenX: number, screenY: number): void => ipcRenderer.send('window:dragStart', screenX, screenY),
     moveDrag: (screenX: number, screenY: number): void => ipcRenderer.send('window:dragMove', screenX, screenY),
-    endDrag: (): void => ipcRenderer.send('window:dragEnd'),
+    endDrag: (cancelled = false): void => ipcRenderer.send('window:dragEnd', cancelled),
     setMousePassthrough: (ignore: boolean): Promise<void> => ipcRenderer.invoke('window:setMousePassthrough', ignore),
     updateInteractiveRects: (rects: InteractiveRect[], petRect?: InteractiveRect): void =>
       ipcRenderer.send('window:updateInteractiveRects', rects, petRect ?? undefined),

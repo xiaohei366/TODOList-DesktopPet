@@ -28,18 +28,13 @@ import { getNextScheduledRunDate, runDueScheduledTodos, ScheduledTodoStore } fro
 import { ScheduledTodoScheduler } from './scheduledTodoScheduler';
 import { startAiApiServer, type AiApiServer } from './aiApi';
 import {
-  computeMacDragFrame,
-  computeMacExpandFrame,
-  computeMacRebaseFrame,
   keepPetWindowOnTop,
   MousePassthroughController,
-  naturalPetWindowHeight,
   parseInteractiveRects,
   parsePetRect,
-  unionOfRects,
-  petWindowMinHeight,
   setPetWindowMousePassthrough
 } from './windowLayering';
+import { MacPetWindow } from './macPetWindow';
 import { constrainWindowPosition, getWindowDragPosition, type Position, type Rect } from './windowBounds';
 import type { ImportResult, PetPackage, ScheduledTodoInput, ScheduleTarget, TodoItem, TodoMenuAction, SubTaskMenuAction, TodoSubTask } from '../shared/types';
 import { type AppLanguage, type I18nKey, defaultLanguage, languageOptions, normalizeLanguage, t } from '../shared/i18n';
@@ -68,14 +63,12 @@ let currentLanguage: AppLanguage = defaultLanguage;
 let rendererReady = false;
 let pendingReminderQueue: { id: string; force: boolean }[] = [];
 const activeReminderNotifications = new Set<Notification>();
+const macPetWindows = new WeakMap<BrowserWindow, MacPetWindow>();
 const windowDragSessions = new WeakMap<BrowserWindow, { startBounds: Rect; startPointer: Position }>();
 const mousePassthroughControllers = new WeakMap<BrowserWindow, MousePassthroughController>();
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
-
-function getBundledAssetPath(fileName: string): string {
-  return join(currentDir, '../../build', fileName);
-}
+const appIconPath = join(currentDir, '../../build/pixel-bunny.png');
 
 function createWindow(): void {
   rendererReady = false;
@@ -83,8 +76,9 @@ function createWindow(): void {
     width: 680,
     height: 720,
     minWidth: 680,
-    // macOS 向上拖拽时通过收缩窗口让底部宠物越过屏幕顶边;其它平台保持原最小尺寸
-    minHeight: process.platform === 'darwin' ? 160 : 720,
+    minHeight: 720,
+    // Allow the transparent part above the pet to cross the menu bar without resizing.
+    enableLargerThanScreen: process.platform === 'darwin',
     frame: false,
     transparent: true,
     resizable: false,
@@ -92,7 +86,7 @@ function createWindow(): void {
     skipTaskbar: true,
     hasShadow: false,
     backgroundColor: '#00000000',
-    icon: getBundledAssetPath('icon.png'),
+    icon: appIconPath,
     webPreferences: {
       preload: join(currentDir, '../preload/index.mjs'),
       contextIsolation: true,
@@ -124,6 +118,36 @@ function createWindow(): void {
   controller.startCursorPolling();
 
   if (process.platform === 'darwin') {
+    const pet = new MacPetWindow(window, screen);
+    macPetWindows.set(window, pet);
+    const cancelDrag = (): void => pet.endDrag(true);
+    const ensureVisible = (): void => pet.ensureVisible();
+    window.on('blur', cancelDrag);
+    window.on('hide', cancelDrag);
+    window.on('minimize', cancelDrag);
+    window.on('unresponsive', cancelDrag);
+    window.webContents.on('did-start-loading', cancelDrag);
+    window.webContents.on('render-process-gone', cancelDrag);
+    window.on('show', ensureVisible);
+    window.on('restore', ensureVisible);
+    window.on('moved', ensureVisible);
+    screen.on('display-added', ensureVisible);
+    screen.on('display-removed', ensureVisible);
+    screen.on('display-metrics-changed', ensureVisible);
+    powerMonitor.on('suspend', cancelDrag);
+    powerMonitor.on('lock-screen', cancelDrag);
+    powerMonitor.on('resume', ensureVisible);
+    powerMonitor.on('unlock-screen', ensureVisible);
+    window.once('closed', () => {
+      cancelDrag();
+      screen.off('display-added', ensureVisible);
+      screen.off('display-removed', ensureVisible);
+      screen.off('display-metrics-changed', ensureVisible);
+      powerMonitor.off('suspend', cancelDrag);
+      powerMonitor.off('lock-screen', cancelDrag);
+      powerMonitor.off('resume', ensureVisible);
+      powerMonitor.off('unlock-screen', ensureVisible);
+    });
     // 宠物需要跟随用户所在的每个 macOS 桌面,并显示在全屏应用之上
     mainWindow.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true,
@@ -166,7 +190,7 @@ function createWindow(): void {
 }
 
 function createTrayIcon(): Electron.NativeImage {
-  const icon = nativeImage.createFromPath(getBundledAssetPath('icon.png'));
+  const icon = nativeImage.createFromPath(appIconPath);
   if (process.platform === 'darwin') {
     // 状态栏按逻辑像素渲染:32px 位图配 2x 缩放,Retina 下仍是 16pt 清晰图标
     return nativeImage.createFromBuffer(icon.resize({ width: 32, height: 32 }).toPNG(), { scaleFactor: 2 });
@@ -196,6 +220,11 @@ function updateTrayMenu(): void {
         click: () => toggleMainWindow()
       },
       {
+        label: tr('menu.findPet'),
+        visible: process.platform === 'darwin',
+        click: findPet
+      },
+      {
         label: tr('menu.openTodoMarkdown'),
         click: async () => {
           await openTodoSource();
@@ -218,6 +247,19 @@ async function setAppLanguage(language: AppLanguage): Promise<AppLanguage> {
     mainWindow.webContents.send('settings:languageChanged', currentLanguage);
   }
   return currentLanguage;
+}
+
+function findPet(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  macPetWindows.get(mainWindow)?.recover();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  const controller = mousePassthroughControllers.get(mainWindow);
+  controller?.setPassthrough(true);
+  mainWindow.webContents.send('ui:mousePassthroughChanged', true);
+  controller?.restoreCaptureFromCursor();
+  keepPetWindowOnTop(mainWindow);
 }
 
 function toggleMainWindow(): void {
@@ -306,7 +348,7 @@ function showScheduledReminder(todo: TodoItem): void {
   const notification = new Notification({
     title: tr('reminder.notificationTitle'),
     body: todo.text,
-    icon: getBundledAssetPath('icon.png')
+    icon: appIconPath
   });
   activeReminderNotifications.add(notification);
   const release = (): void => {
@@ -503,7 +545,8 @@ async function showPetMenu(point?: { x: number; y: number }): Promise<void> {
     },
     { label: tr('menu.aiRelated'), submenu: buildAiMenuItems([{ id: 'usage.open', label: 'menu.aiUsage', run: () => {
       if (!mainWindow) return;
-      const bounds = mainWindow.getBounds(), area = screen.getDisplayMatching(bounds).workArea;
+      const bounds = mainWindow.getBounds();
+      const area = macPetWindows.get(mainWindow)?.workAreaAt(bounds) ?? screen.getDisplayMatching(bounds).workArea;
       mainWindow.setPosition(Math.round(Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width))), Math.round(Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height))));
       mainWindow.webContents.send('ui:openUsagePanel');
     } }], tr) },
@@ -750,6 +793,11 @@ function registerIpc(): void {
     if (!window) {
       return;
     }
+    const pet = macPetWindows.get(window);
+    if (pet) {
+      pet.moveBy(deltaX, deltaY);
+      return;
+    }
     const bounds = window.getBounds();
     const proposed = {
       x: Math.round(bounds.x + deltaX),
@@ -765,14 +813,15 @@ function registerIpc(): void {
     if (!window) {
       return;
     }
-    // macOS 多显示器下 renderer 上报的 event.screenY 不可靠(副屏位于主屏上方时为负值区,
-    // Chromium 会钳到 0,纵向 delta 恒为 0),统一以主进程的光标采样为准;Windows 保留原逻辑。
-    windowDragSessions.set(window, {
-      startBounds: window.getBounds(),
-      startPointer: process.platform === 'darwin'
-        ? screen.getCursorScreenPoint()
-        : { x: screenX, y: screenY }
-    });
+    const pet = macPetWindows.get(window);
+    if (pet) {
+      pet.startDrag();
+    } else {
+      windowDragSessions.set(window, {
+        startBounds: window.getBounds(),
+        startPointer: { x: screenX, y: screenY }
+      });
+    }
     keepPetWindowOnTop(window);
   });
   ipcMain.on('window:dragMove', (event, screenX: number, screenY: number) => {
@@ -784,52 +833,16 @@ function registerIpc(): void {
     if (!drag) {
       return;
     }
-    const cursor = process.platform === 'darwin'
-      ? screen.getCursorScreenPoint()
-      : { x: screenX, y: screenY };
-    const proposed = getWindowDragPosition(drag.startBounds, drag.startPointer, cursor);
+    const proposed = getWindowDragPosition(drag.startBounds, drag.startPointer, { x: screenX, y: screenY });
     const display = screen.getDisplayMatching({ ...drag.startBounds, ...proposed });
     const next = constrainWindowPosition(proposed, drag.startBounds, display.workArea);
-    if (process.platform !== 'darwin') {
-      window.setPosition(next.x, next.y, false);
-      return;
-    }
-    // macOS 顶部钉死 + 底部锚定布局:越界向上时收缩窗口高度,宠物继续跟随光标
-    const bounds = window.getBounds();
-    const controller = mousePassthroughControllers.get(window);
-    const pinY = screen.getDisplayNearestPoint(cursor).workArea.y;
-    const frame = computeMacDragFrame(
-      drag.startBounds,
-      cursor.y - drag.startPointer.y,
-      pinY,
-      petWindowMinHeight(bounds.height, controller?.petRect)
-    );
-    // 横向移动不改变 frame.y/height,必须单独比较 x,否则纯水平拖动会被丢弃
-    if (next.x !== bounds.x || frame.y !== bounds.y || frame.height !== bounds.height) {
-      window.setBounds({ x: next.x, y: frame.y, width: bounds.width, height: frame.height }, false);
-    }
+    window.setPosition(next.x, next.y, false);
   });
-  ipcMain.on('window:dragEnd', (event) => {
+  ipcMain.on('window:dragEnd', (event, cancelled: boolean) => {
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (!window) {
-      return;
-    }
+    if (!window) return;
+    macPetWindows.get(window)?.endDrag(cancelled);
     windowDragSessions.delete(window);
-    if (process.platform === 'darwin') {
-      const bounds = window.getBounds();
-      if (bounds.height !== naturalPetWindowHeight) {
-        const controller = mousePassthroughControllers.get(window);
-        const pinY = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea.y;
-        const frame = computeMacRebaseFrame(
-          bounds.y + bounds.height,
-          pinY,
-          petWindowMinHeight(bounds.height, controller?.petRect)
-        );
-        if (frame.y !== bounds.y || frame.height !== bounds.height) {
-          window.setBounds({ x: bounds.x, y: frame.y, width: bounds.width, height: frame.height }, false);
-        }
-      }
-    }
     keepPetWindowOnTop(window);
   });
   ipcMain.handle('window:setMousePassthrough', (event, ignore: boolean) => {
@@ -853,27 +866,8 @@ function registerIpc(): void {
     if (!controller) {
       return;
     }
-    const petRect = parsePetRect(petRectValue);
-    const interactiveRects = parseInteractiveRects(rects);
-    controller.updateInteractiveRects(interactiveRects, petRect);
-    // 短窗口状态下内容长高(打开面板)时扩容;拖拽中由 dragMove 掌管窗口尺寸
-    if (process.platform === 'darwin' && !windowDragSessions.has(window)) {
-      const union = unionOfRects(interactiveRects);
-      if (union) {
-        const bounds = window.getContentBounds();
-        const unionScreen = { ...union, x: bounds.x + union.x, y: bounds.y + union.y };
-        const pinY = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea.y;
-        const frame = computeMacExpandFrame(
-          { y: bounds.y, height: bounds.height },
-          unionScreen,
-          pinY,
-          petWindowMinHeight(bounds.height, petRect)
-        );
-        if (frame.y !== bounds.y || frame.height !== bounds.height) {
-          window.setBounds({ x: bounds.x, y: frame.y, width: bounds.width, height: frame.height }, false);
-        }
-      }
-    }
+    controller.updateInteractiveRects(parseInteractiveRects(rects));
+    macPetWindows.get(window)?.updatePetRect(parsePetRect(petRectValue), window.webContents.getZoomFactor());
   });
   ipcMain.handle('window:quit', () => app.quit());
 }

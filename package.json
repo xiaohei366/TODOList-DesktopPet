@@ -44,18 +44,18 @@
     "artifactName": "TOList-Desktop-Pet-${version}.${ext}",
     "files": [
       "out/**/*",
-      "build/**/*",
+      "build/pixel-bunny.png",
       "package.json"
     ],
     "win": {
       "signAndEditExecutable": false,
-      "icon": "build/icon.png",
+      "icon": "build/pixel-bunny.png",
       "target": [
         "portable"
       ]
     },
     "mac": {
-      "icon": "build/icon.icns",
+      "icon": "build/pixel-bunny.icns",
       "category": "public.app-category.productivity",
       "minimumSystemVersion": "13.0",
       "identity": "-",

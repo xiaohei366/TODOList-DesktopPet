@@ -70,10 +70,11 @@ declare global {
         onSubTaskAction: (listener: (action: SubTaskMenuAction) => void) => () => void;
       };
       window: {
+        dragInMain: boolean;
         moveBy: (deltaX: number, deltaY: number) => Promise<void>;
         startDrag: (screenX: number, screenY: number) => void;
         moveDrag: (screenX: number, screenY: number) => void;
-        endDrag: () => void;
+        endDrag: (cancelled?: boolean) => void;
         setMousePassthrough: (ignore: boolean) => Promise<void>;
         updateInteractiveRects: (rects: InteractiveRect[], petRect?: InteractiveRect | null) => void;
         onMousePassthroughChanged: (listener: (ignore: boolean) => void) => () => void;

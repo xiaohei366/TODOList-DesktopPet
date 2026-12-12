@@ -9,6 +9,7 @@ Repository: [xiaohei366/TODOList-DesktopPet](https://github.com/xiaohei366/TODOL
 ## Features
 
 - Transparent always-on-top desktop pet for Windows and macOS. On macOS it stays out of the Dock; use the menu bar tray icon to show/hide the window or quit.
+- On macOS, drag the pet across displays with a 12-point margin inside the usable screen area. The app checks its position again after scaling, display changes, and wake. Choose **Find My Pet** from the menu bar to bring the pet and its current panel back to the display under the pointer, even when hidden.
 - macOS uses the floating window level so input-method candidate windows remain visible while editing TODOs, sub-tasks, tags, and notes.
 - Focus mode has a wide 10px vivid multicolor border flowing around a static white-to-pale-blue interior, with a feathered transition, blue-gray text, muted blue buttons, about 30 updates per second, and a 1.5-second cycle. Motion pauses when hidden and respects the system's reduced-motion preference. The TODO heading animates only when its text changes; interactive regions are reported on layout changes, and mouse polling and the heading timer pause while hidden.
 - Codex pet package compatibility: `pet.json` plus `spritesheet.webp`.
