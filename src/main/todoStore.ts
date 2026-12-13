@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ImportResult, TodoItem, TodoSubTask } from '../shared/types';
-import { isTodoActive } from '../shared/todoState';
+import { compareTodoStatus, isTodoActive } from '../shared/todoState';
 
 type ParsedTodo = TodoItem & {
   order: number;
@@ -15,17 +15,11 @@ export function formatDateKey(date: Date): string {
 }
 
 export function selectVisibleTodos(items: TodoItem[], todayKey: string): TodoItem[] {
-  const withOverdue = items.map((item) => ({
-    ...item,
-    overdue: isTodoActive(item) && item.date < todayKey
-  }));
-  const active = withOverdue
-    .filter((item) => isTodoActive(item) && (item.overdue || item.date === todayKey))
-    .sort((left, right) => compareVisibleActiveTodos(left, right, todayKey));
-  const inactive = withOverdue.filter(
-    (item) => item.suspended ? item.date <= todayKey : item.completed && (item.completedDate ?? item.date) === todayKey
-  );
-  return [...active, ...inactive];
+  return items
+    .filter((item) => item.completed ? (item.completedDate ?? item.date) === todayKey : item.date <= todayKey)
+    .map((item) => ({ ...item, overdue: isTodoActive(item) && item.date < todayKey }))
+    .sort((left, right) => compareTodoStatus(left, right) ||
+      (isTodoActive(left) ? compareVisibleActiveTodos(left, right, todayKey) : 0));
 }
 
 export function parseTodoMarkdown(content: string, todayKey: string): ParsedTodo[] {
@@ -134,11 +128,7 @@ export function renderTodoMarkdown(items: TodoItem[]): string {
   for (const date of sortedDates) {
     const year = date.slice(0, 4);
     const month = date.slice(0, 7);
-    const dayItems = items.filter((item) => item.date === date);
-    const orderedDayItems = [
-      ...dayItems.filter(isTodoActive),
-      ...dayItems.filter((item) => !isTodoActive(item))
-    ];
+    const orderedDayItems = items.filter((item) => item.date === date).sort(compareTodoStatus);
 
     if (renderedYear !== year) {
       if (lines.length > 0 && lines.at(-1) !== '') {

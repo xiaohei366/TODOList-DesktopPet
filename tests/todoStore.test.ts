@@ -124,6 +124,24 @@ describe('TodoMarkdownStore', () => {
     expect(await nextDay.setSuspended(first.id, false)).toMatchObject({ suspended: false, completed: false, overdue: true });
   });
 
+  test('keeps suspended tasks between active and completed tasks across days and on disk', async () => {
+    await writeFile(file, [
+      '### 2026-05-10 Sunday',
+      '- [x] [done:2026-05-11] ~~Old done~~',
+      '- [-] ~~Old hold~~',
+      '### 2026-05-11 Monday',
+      '- [x] ~~Done~~',
+      '- [ ] Hold',
+      '- [ ] Active'
+    ].join('\n'));
+    const store = new TodoMarkdownStore(file, () => today);
+    const task = (await store.list()).find((entry) => entry.text === 'Hold')!;
+    await store.setSuspended(task.id, true);
+    const reloaded = new TodoMarkdownStore(file, () => today);
+    expect((await reloaded.list()).map((item) => item.text)).toEqual(['Active', 'Old hold', 'Hold', 'Old done', 'Done']);
+    expect(await readFile(file, 'utf8')).toContain('- [ ] Active\n- [-] ~~Hold~~\n- [x] ~~Done~~');
+  });
+
   test('completion and suspension are mutually exclusive and undo completion restores an active todo', async () => {
     const store = new TodoMarkdownStore(file, () => today);
     const first = await store.add('First');

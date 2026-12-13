@@ -20,6 +20,7 @@ import {
 } from './scheduleForm';
 import {
   buildTodoListUnits,
+  captureTagLayout,
   flattenActiveUnitIds,
   flattenTodoUnits,
   getTodoTopLevelUnitId,
@@ -27,6 +28,8 @@ import {
   moveTodoStep,
   moveTodoUnitRelative,
   moveTodoWithinTagRelative,
+  restoreTagLayout,
+  type TagLayout,
   type TodoListUnit,
   type TodoPlacement
 } from './todoOrdering';
@@ -41,9 +44,20 @@ const selectedPetStorageKey = 'tolist:selected-pet';
 const petUiScaleStorageKey = 'tolist:pet-ui-scale';
 const collapsedSubTasksStorageKey = 'tolist:collapsed-subtasks';
 const collapsedTagGroupsStorageKey = 'tolist:collapsed-tag-groups';
+const tagLayoutStorageKey = 'tolist:suspended-tag-layout';
 const petBaseBottom = 38;
 const petBaseHeight = 104;
 const todoPetGap = 8;
+
+function readTagLayout(): TagLayout {
+  try {
+    const saved = JSON.parse(localStorage.getItem(tagLayoutStorageKey) ?? 'null');
+    if (Array.isArray(saved?.order) && Array.isArray(saved?.tags)) return saved;
+  } catch {
+    // A damaged layout preference must not block loading the TODO file.
+  }
+  return { order: [], tags: [] };
+}
 
 export function App(): ReactElement {
   const [todos, setTodos] = useState<TodoItem[]>([]);
@@ -67,6 +81,8 @@ export function App(): ReactElement {
   focusQueueRef.current = focusQueue;
   const todosRef = useRef(todos);
   todosRef.current = todos;
+  const [initialTagLayout] = useState(readTagLayout);
+  const tagLayout = useRef(initialTagLayout);
   const [composerOpen, setComposerOpen] = useState(false);
   const [scheduleFormOpen, setScheduleFormOpen] = useState(false);
   const [newTodoText, setNewTodoText] = useState('');
@@ -186,8 +202,7 @@ export function App(): ReactElement {
     let ready = false;
     const receiveTodos = (items: TodoItem[]): void => {
       if (disposed) return;
-      todosRef.current = items;
-      setTodos(items);
+      receiveTodoSnapshot(items);
       if (!ready) {
         ready = true;
         void window.todoPet.ui.rendererReady();
@@ -292,7 +307,7 @@ export function App(): ReactElement {
       }
       void window.todoPet.todos.list().then((items) => {
         if (!disposed) {
-          setTodos(items);
+          receiveTodoSnapshot(items);
         }
       }).finally(() => {
         if (!disposed) {
@@ -317,8 +332,7 @@ export function App(): ReactElement {
       return;
     }
     const stopDragging = (event: globalThis.PointerEvent): void => {
-      const activeIds = flattenActiveUnitIds(buildTodoListUnits(todos));
-      void window.todoPet.todos.reorderVisible(activeIds).then(setTodos);
+      saveTodoOrder(todos);
       setDraggingTodo(null);
       setDraggingTodoUnit(null);
       setWindowMouseInputCaptured(false);
@@ -336,7 +350,7 @@ export function App(): ReactElement {
       const parent = todos.find((item) => item.id === draggingSubTask.parentId);
       if (parent) {
         const activeIds = parent.subTasks.filter((s) => !s.completed).map((s) => s.id);
-        void window.todoPet.todos.reorderSubTasks(draggingSubTask.parentId, activeIds).then(setTodos);
+        void window.todoPet.todos.reorderSubTasks(draggingSubTask.parentId, activeIds).then(receiveTodoSnapshot);
       }
       setDraggingSubTask(null);
       setWindowMouseInputCaptured(false);
@@ -556,6 +570,32 @@ export function App(): ReactElement {
     }
   }
 
+  function receiveTodoSnapshot(items: TodoItem[]): void {
+    const next = restoreTagLayout(items, tagLayout.current);
+    todosRef.current = next;
+    setTodos(next);
+  }
+
+  function rememberTagLayout(units: TodoListUnit[], keep?: string[]): void {
+    tagLayout.current = captureTagLayout(units, keep);
+    try {
+      localStorage.setItem(tagLayoutStorageKey, JSON.stringify(tagLayout.current));
+    } catch {
+      // Keep the layout for this session even when local storage is unavailable.
+    }
+  }
+
+  function toggleSuspended(item: TodoItem): void {
+    if (item.tag) rememberTagLayout(todoUnits, [...tagLayout.current.tags, getTodoTopLevelUnitId(item)]);
+    void window.todoPet.todos.setSuspended(item.id, !item.suspended);
+  }
+
+  function saveTodoOrder(items: TodoItem[]): void {
+    const units = buildTodoListUnits(items);
+    rememberTagLayout(units);
+    void window.todoPet.todos.reorderVisible(flattenActiveUnitIds(units)).then(receiveTodoSnapshot);
+  }
+
   function handleTodoMenuAction(action: TodoMenuAction): void {
     const item = todos.find((todo) => todo.id === action.id);
     if (!item) {
@@ -563,7 +603,7 @@ export function App(): ReactElement {
     }
 
     if (action.type === 'toggle-suspended') {
-      void window.todoPet.todos.setSuspended(item.id, !item.suspended);
+      toggleSuspended(item);
       return;
     }
     if (action.type === 'edit') {
@@ -994,8 +1034,7 @@ export function App(): ReactElement {
       return;
     }
     setTodos(next);
-    const activeIds = flattenActiveUnitIds(buildTodoListUnits(next));
-    void window.todoPet.todos.reorderVisible(activeIds).then(setTodos);
+    saveTodoOrder(next);
   }
 
   function startWindowDrag(event: PointerEvent<HTMLDivElement>): void {
@@ -1067,7 +1106,7 @@ export function App(): ReactElement {
                 title={item.suspended ? tr('menu.restore') : item.completed ? tr('menu.markActive') : tr('todo.markDone')}
                 onClick={() => {
                   if (item.suspended) {
-                    void window.todoPet.todos.setSuspended(item.id, false);
+                    toggleSuspended(item);
                     return;
                   }
                   if (!item.completed && item.subTasks.some((s) => !s.completed)) return;

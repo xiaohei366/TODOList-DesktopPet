@@ -159,6 +159,7 @@ button {
 .todo-list {
   max-height: 138px;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 0 8px 8px;
 }
 

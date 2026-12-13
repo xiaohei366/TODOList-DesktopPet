@@ -1,5 +1,5 @@
 import type { TodoItem } from '../../shared/types';
-import { isTodoActive } from '../../shared/todoState';
+import { compareTodoStatus, isTodoActive, todoStatusOrder } from '../../shared/todoState';
 
 export type TodoPlacement = 'before' | 'after';
 export type TodoStepDirection = 'up' | 'down';
@@ -12,7 +12,8 @@ export function buildTodoListUnits(items: TodoItem[]): TodoListUnit[] {
   const units: TodoListUnit[] = [];
   const groups = new Map<string, Extract<TodoListUnit, { type: 'tag-group' }>>();
 
-  for (const item of [...items.filter(isTodoActive), ...items.filter((item) => !isTodoActive(item))]) {
+  // Establish each tag's position before sorting its children.
+  for (const item of items) {
     if (!item.tag) {
       units.push({ type: 'todo', id: todoUnitId(item.id), item });
       continue;
@@ -34,7 +35,41 @@ export function buildTodoListUnits(items: TodoItem[]): TodoListUnit[] {
     units.push(group);
   }
 
-  return units;
+  for (const group of groups.values()) group.items.sort(compareTodoStatus);
+  return units.sort((left, right) => unitStatusOrder(left) - unitStatusOrder(right));
+}
+
+function unitStatusOrder(unit: TodoListUnit): number {
+  if (unit.type === 'todo') return todoStatusOrder(unit.item);
+  // A tag with suspended work keeps its slot even when the last active task is paused.
+  return unit.items[0].completed ? 2 : 0;
+}
+
+// Markdown records priority for active tasks only. Remember the position of a
+// suspended tag separately, so it can survive a file refresh or an app restart.
+export type TagLayout = { order: string[]; tags: string[] };
+
+export function captureTagLayout(units: TodoListUnit[], keep: string[] = []): TagLayout {
+  const open = units.filter((unit) => unitStatusOrder(unit) === 0);
+  const retained = new Set(keep);
+  const tags = open.filter((unit) => unit.type === 'tag-group' &&
+    (retained.has(unit.id) || unit.items.some((item) => item.suspended)));
+  return { order: tags.length ? open.map((unit) => unit.id) : [], tags: tags.map((unit) => unit.id) };
+}
+
+export function restoreTagLayout(items: TodoItem[], layout: TagLayout): TodoItem[] {
+  if (!layout.tags.length) return items;
+  const units = buildTodoListUnits(items);
+  const open = new Map(units.filter((unit) => unitStatusOrder(unit) === 0).map((unit) => [unit.id, unit]));
+  const tags = new Set(layout.tags);
+  const order = [...new Set(layout.order)].filter((id) => open.has(id));
+  const pinned = new Set(order.filter((id) => tags.has(id) && open.get(id)?.type === 'tag-group'));
+  const arranged = units.filter((unit) => !pinned.has(unit.id));
+  order.forEach((id, index) => {
+    const unit = open.get(id);
+    if (unit && pinned.has(id)) arranged.splice(index, 0, unit);
+  });
+  return flattenTodoUnits(arranged);
 }
 
 export function flattenTodoUnits(units: TodoListUnit[]): TodoItem[] {
